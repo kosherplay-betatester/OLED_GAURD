@@ -1,6 +1,7 @@
 # Build output
 bin/
 build/
+dist/
 
 # Runtime files written next to the exe
 *.log

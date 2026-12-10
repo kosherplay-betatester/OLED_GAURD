@@ -3,9 +3,11 @@
 #include "Common.h"
 #include "Graphics.h"
 #include "Overlay.h"
+#include "PointerShield.h"
 #include "Settings.h"
 #include "SettingsWindow.h"
 #include "Tray.h"
+#include "Update.h"
 
 namespace tg {
 
@@ -34,10 +36,13 @@ public:
     int Run();
 
     // SettingsHost
-    Settings& GetSettings() override { return settings_; }
-    void OnSettingsChanged() override;
+    const Settings& GetSettings() const override { return settings_; }
+    void ApplySettings(const Settings& draft) override;
     Graphics& GetGraphics() override { return gfx_; }
     bool AnimationsOn() const override { return animationsOn_; }
+    UpdateStatus GetUpdateStatus() const override { return updater_.Status(); }
+    bool UpdateBusy() const override { return updater_.Busy(); }
+    void StartUpdate(bool install) override;
 
 private:
     enum class Foreground { Other, Taskbar, Flyout, Desktop };
@@ -59,6 +64,7 @@ private:
         std::wstring name;
         std::unique_ptr<Overlay> desktop;  // wallpaper and icons
         std::unique_ptr<Overlay> saver;    // the whole monitor, when idle
+        std::unique_ptr<PointerShield> shield;  // hides the mouse pointer, when idle
     };
 
     // taskbars and monitors
@@ -74,6 +80,8 @@ private:
     }
     void UnhookTaskbars();
     Overlay* FindOverlay(HWND taskbar) const;
+    void UpdateShields(const FrameContext& ctx);
+    bool ShieldUp() const;
 
     // sync
     void ScheduleSync(bool full);  // coalesces bursts of events
@@ -95,7 +103,20 @@ private:
     void UpdateTray();
     void UpdateSuspended();
     void Apply(bool refreshSettingsWindow);  // settings changed: push everywhere
+    // A change from the tray menu: goes to every profile in effect, and to the
+    // draft in an open settings window so that its Apply does not undo it.
+    template <typename F>
+    void EditProfiles(F&& change) {
+        settings_.ForEachProfile(change);
+        if (Settings* draft = settingsWindow_.Draft()) draft->ForEachProfile(change);
+        Apply(true);
+    }
     void Shutdown();
+
+    // updates
+    void AutoUpdateCheck();   // at most once a day, and only when switched on
+    void OnUpdateStatus();
+    void RestartUpdated();
 
     HINSTANCE inst_;
     bool capturable_;
@@ -108,6 +129,7 @@ private:
     std::vector<Screen> screens_;
     SettingsWindow settingsWindow_;
     Tray tray_;
+    Updater updater_;
 
     HWND ctrl_ = nullptr;
     UINT msgTaskbarCreated_ = 0;
@@ -167,6 +189,7 @@ private:
     double pausedUntil_ = 0.0;
     std::wstring pausedUntilText_;  // "14:35"
     double lastKeySelect_ = 0.0;
+    bool shieldDismissed_ = false;  // the user moved the mouse; no shield until idle starts again
     bool shutDown_ = false;
 };
 

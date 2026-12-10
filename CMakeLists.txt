@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(OLEDGuard VERSION 1.0.0 LANGUAGES CXX RC)
+project(OLEDGuard LANGUAGES CXX RC)  # the version lives in res/version.h
 
 if(NOT MSVC)
     message(FATAL_ERROR "OLED Guard builds with MSVC only.")
@@ -22,10 +22,12 @@ add_executable(OLEDGuard WIN32
     src/Graphics.cpp
     src/Log.cpp
     src/Overlay.cpp
+    src/PointerShield.cpp
     src/Settings.cpp
     src/SettingsWindow.cpp
     src/Theme.cpp
     src/Tray.cpp
+    src/Update.cpp
     res/OLEDGuard.rc
     res/OLEDGuard.manifest
 )
@@ -41,7 +43,7 @@ target_link_options(OLEDGuard PRIVATE
     $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
 
 target_link_libraries(OLEDGuard PRIVATE
-    user32 shell32 advapi32 dwmapi wtsapi32 powrprof comdlg32 d3d11 d2d1 dwrite dcomp)
+    user32 shell32 advapi32 dwmapi wtsapi32 powrprof comdlg32 comctl32 winhttp bcrypt version d3d11 d2d1 dwrite dcomp)
 
 # The portable exe lands in bin/ (Release) or bin/Debug.
 set_target_properties(OLEDGuard PROPERTIES

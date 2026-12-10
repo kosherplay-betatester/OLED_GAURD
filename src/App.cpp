@@ -7,6 +7,7 @@
 #include <wtsapi32.h>
 
 #include <algorithm>
+#include <ctime>
 #include <cwchar>
 
 namespace tg {
@@ -19,6 +20,7 @@ constexpr UINT_PTR kTimerPoll = 3;    // cursor / idle poll, only while an overl
 constexpr UINT_PTR kTimerSave = 4;    // one-shot: write the ini after the last change
 constexpr UINT_PTR kTimerPause = 5;   // one-shot: "pause for ..." is over
 constexpr UINT_PTR kTimerTrim = 6;    // one-shot: give start-up memory back
+constexpr UINT_PTR kTimerUpdate = 7;  // automatic update check (only does anything when on)
 
 constexpr UINT kSyncDelayMs = 30;
 constexpr UINT kSettleDelayMs = 1500;
@@ -33,6 +35,12 @@ constexpr double kFastPollSeconds = 2.0;
 
 constexpr UINT kMsgExplorerGone = WM_APP + 1;
 constexpr UINT kMsgTray = WM_APP + 2;
+constexpr UINT kMsgPointerWake = WM_APP + 3;  // the mouse moved over a pointer shield
+constexpr UINT kMsgUpdate = WM_APP + 4;       // the updater's status changed
+
+constexpr UINT kUpdateFirstMs = 90 * 1000;          // after start-up
+constexpr UINT kUpdateTimerMs = 6 * 60 * 60 * 1000;  // then look at the clock this often
+constexpr long long kUpdateEverySeconds = 24 * 60 * 60;
 
 enum Command {
     kCmdToggle = 1,
@@ -133,7 +141,10 @@ int App::Run() {
     wc.lpfnWndProc = &App::WndProc;
     wc.hInstance = inst_;
     wc.lpszClassName = kControllerClass;
-    if (!RegisterClassExW(&wc) || !Overlay::RegisterWindowClass(inst_)) return 1;
+    if (!RegisterClassExW(&wc) || !Overlay::RegisterWindowClass(inst_) ||
+        !PointerShield::RegisterWindowClass(inst_)) {
+        return 1;
+    }
 
     // A hidden top-level window (not message-only): broadcasts such as
     // "TaskbarCreated" and WM_DISPLAYCHANGE only reach top-level windows.
@@ -166,9 +177,11 @@ int App::Run() {
     tray_.Add(inst_, ctrl_, kMsgTray);
     UpdateTray();
 
-    Log(L"App: started");
+    Log(L"App: started (version %s)", CurrentVersionText().c_str());
+    Updater::CleanUp();
     Sync(true);
     SetTimer(ctrl_, kTimerTrim, kTrimDelayMs, nullptr);
+    SetTimer(ctrl_, kTimerUpdate, kUpdateFirstMs, nullptr);
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -227,6 +240,10 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case kTimerPause:
             Pause(0);
             break;
+        case kTimerUpdate:
+            SetTimer(hwnd, kTimerUpdate, kUpdateTimerMs, nullptr);
+            AutoUpdateCheck();
+            break;
         case kTimerTrim:
             KillTimer(hwnd, kTimerTrim);
             // Everything needed from now on is a few hundred kilobytes.
@@ -239,6 +256,25 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case kMsgTray:
         OnTray(LOWORD(lp), GET_X_LPARAM(wp), GET_Y_LPARAM(wp));
         return 0;
+
+    case kMsgPointerWake:
+        // The pointer is needed again; idle itself ends with the next poll.
+        shieldDismissed_ = true;
+        for (Screen& screen : screens_) {
+            if (screen.shield) screen.shield->Hide();
+        }
+        Tick();
+        return 0;
+
+    case kMsgUpdate:
+        OnUpdateStatus();
+        return 0;
+
+#ifdef TG_TEST_HOOKS
+    case WM_APP + 90:  // test builds only: check (0) or check and install (1) without the UI
+        StartUpdate(wp != 0);
+        return 0;
+#endif
 
     case WM_DISPLAYCHANGE:  // resolution / monitor layout
         ScheduleSync(true);
@@ -466,7 +502,7 @@ void App::ReconcileScreens(bool full) {
         for (const MonitorEntry& m : monitors) {
             const bool known = std::any_of(screens_.begin(), screens_.end(),
                                            [&](const Screen& s) { return s.monitor == m.handle; });
-            if (!known) screens_.push_back(Screen{m.handle, m.name, nullptr, nullptr});
+            if (!known) screens_.push_back(Screen{m.handle, m.name, nullptr, nullptr, nullptr});
         }
     }
 
@@ -486,6 +522,37 @@ void App::ReconcileScreens(bool full) {
                Target::Desktop, screen.monitor);
         ensure(screen.saver, p.On(Guard::ScreenIdle), Target::Screen, screen.monitor);
     }
+}
+
+// While the user is away the mouse pointer is hidden too: it is the one thing
+// no dim layer can cover. Not on a monitor with a fullscreen app (that app
+// owns its pointer), and not again once the mouse has moved.
+void App::UpdateShields(const FrameContext& ctx) {
+    if (!idle_) shieldDismissed_ = false;
+    const bool want = settings_.hidePointer && ctx.userEnabled && !ctx.suspended && idle_ &&
+                      !shieldDismissed_;
+    for (Screen& screen : screens_) {
+        MONITORINFO mi{sizeof(mi)};
+        const bool here = want && settings_.MonitorEnabled(screen.name) &&
+                          !ctx.IsFullscreen(screen.monitor) &&
+                          GetMonitorInfoW(screen.monitor, &mi);
+        if (!here) {
+            if (screen.shield) screen.shield->Hide();
+            continue;
+        }
+        if (!screen.shield) screen.shield = std::make_unique<PointerShield>(ctrl_, kMsgPointerWake);
+        if (!screen.shield->Visible()) {
+            screen.shield->Show(inst_, mi.rcMonitor);
+            Log(L"App: pointer hidden on %s", screen.name.c_str());
+        }
+    }
+}
+
+bool App::ShieldUp() const {
+    for (const Screen& screen : screens_) {
+        if (screen.shield && screen.shield->Visible()) return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -620,6 +687,7 @@ void App::Sync(bool full) {
     const FrameContext ctx = MakeContext(full);
     ForEachOverlay([&](Overlay& overlay) { overlay.Sync(ctx); });
     gfx_.Commit();
+    UpdateShields(ctx);
     Tick();
 }
 
@@ -667,6 +735,7 @@ void App::UpdateIdle(double now) {
 // nothing on screen)?
 bool App::IdleGuardArmed() const {
     if (settings_.idleSeconds <= 0) return false;
+    if (settings_.hidePointer) return true;
     if (settings_.common.AnyIdle()) return true;
     if (settings_.perMonitor) {
         for (const auto& entry : settings_.monitors) {
@@ -733,6 +802,8 @@ void App::Tick() {
     if (anyVisible) {
         if (busy || now - lastActivity_ < kFastPollSeconds) interval = kPollFastMs;
         else interval = idle_ ? kPollIdleMs : kPollSlowMs;
+    } else if (ShieldUp()) {
+        interval = kPollIdleMs;  // only the pointer is hidden: a key press must bring it back
     } else if (ctx.userEnabled && IdleGuardArmed()) {
         // Nothing on screen (idle-only guards, or a fullscreen app): sleep
         // until the idle time could have been reached, then look again.
@@ -758,8 +829,65 @@ bool App::UserEnabled() const {
     return settings_.enabled && Now() >= pausedUntil_;
 }
 
-void App::OnSettingsChanged() {
+// The settings window's Apply. What is on/off right now and the update
+// bookkeeping are state, not settings: they stay as they are.
+void App::ApplySettings(const Settings& draft) {
+    const bool autoUpdateWas = settings_.autoUpdate;
+    const bool enabled = settings_.enabled;
+    const long long lastCheck = settings_.lastUpdateCheck;
+    settings_ = draft;
+    settings_.enabled = enabled;
+    settings_.lastUpdateCheck = lastCheck;
     Apply(false);
+    Log(L"App: settings applied");
+    if (settings_.autoUpdate && !autoUpdateWas && ctrl_) {
+        SetTimer(ctrl_, kTimerUpdate, 3000, nullptr);  // switched on: look soon
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Updates
+
+void App::StartUpdate(bool install) {
+    if (!ctrl_ || shutDown_) return;
+    updater_.Start(ctrl_, kMsgUpdate, install);
+    settingsWindow_.UpdateStatusChanged();
+}
+
+void App::AutoUpdateCheck() {
+    if (!settings_.autoUpdate || updater_.Busy() || suspended_) return;
+    const long long now = static_cast<long long>(time(nullptr));
+    if (now - settings_.lastUpdateCheck < kUpdateEverySeconds && now >= settings_.lastUpdateCheck) {
+        return;
+    }
+    settings_.lastUpdateCheck = now;
+    SetTimer(ctrl_, kTimerSave, kSaveDelayMs, nullptr);
+    Log(L"App: automatic update check");
+    // Installing restarts the app; with the settings window open only look,
+    // the window then offers "Update now".
+    StartUpdate(!settingsWindow_.IsOpen());
+}
+
+void App::OnUpdateStatus() {
+    settingsWindow_.UpdateStatusChanged();
+    if (!updater_.Busy() && updater_.Status().state == UpdateState::Installed) RestartUpdated();
+}
+
+// The new exe is in place under the old name: start it and leave. It waits
+// for this instance to be gone.
+void App::RestartUpdated() {
+    std::wstring command = L"\"" + Updater::ExePath() + L"\" --updated";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si,
+                       &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        Log(L"App: restarting into the new version");
+        DestroyWindow(ctrl_);
+    } else {
+        Log(L"App: the new version could not be started (error %lu)", GetLastError());
+    }
 }
 
 void App::Apply(bool refreshSettingsWindow) {
@@ -889,15 +1017,13 @@ void App::ShowTrayMenu(int x, int y) {
 void App::OnCommand(int command) {
     if (command >= kCmdEffect && command < kCmdEffect + kEffectCount) {
         const Effect effect = static_cast<Effect>(command - kCmdEffect);
-        settings_.ForEachProfile([&](Profile& p) { p.effect = effect; });
-        Apply(true);
+        EditProfiles([&](Profile& p) { p.effect = effect; });
         return;
     }
     if (command >= kCmdGuard && command < kCmdGuard + kGuardCount) {
         const int guard = command - kCmdGuard;
         const bool on = !settings_.common.guard[guard];
-        settings_.ForEachProfile([&](Profile& p) { p.guard[guard] = on; });
-        Apply(true);
+        EditProfiles([&](Profile& p) { p.guard[guard] = on; });
         return;
     }
     switch (command) {
@@ -916,8 +1042,7 @@ void App::OnCommand(int command) {
         break;
     case kCmdHideDesktop: {
         const bool on = !settings_.common.hideDesktop;
-        settings_.ForEachProfile([&](Profile& p) { p.hideDesktop = on; });
-        Apply(true);
+        EditProfiles([&](Profile& p) { p.hideDesktop = on; });
         break;
     }
     case kCmdSettings:
@@ -938,7 +1063,7 @@ void App::Shutdown() {
     shutDown_ = true;
 
     if (ctrl_) {
-        for (UINT_PTR id = kTimerSync; id <= kTimerTrim; ++id) KillTimer(ctrl_, id);
+        for (UINT_PTR id = kTimerSync; id <= kTimerUpdate; ++id) KillTimer(ctrl_, id);
         SaveSettings(settings_);
     }
     settingsWindow_.Close();

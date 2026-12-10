@@ -3,6 +3,7 @@
 #include "../res/resource.h"
 #include "Theme.h"
 
+#include <commctrl.h>
 #include <commdlg.h>
 #include <windowsx.h>
 
@@ -45,11 +46,17 @@ enum Id {
     kIdHideDesktop,
     kIdCoverColor,
     kIdCoverOpacity,
+    kIdHidePointer,
+    kIdAutoUpdate,
+    kIdApply,  // buttons
+    kIdRestore,
+    kIdCheckUpdate,
+    kIdUpdateNow,
     kIdGuard = 40,     // + Guard
     kIdMonitor = 100,  // + index into monitors_
 };
 
-enum Page { kPageProtect = 0, kPageLook, kPageCount };
+enum Page { kPageProtect = 0, kPageLook, kPageUpdates, kPageCount };
 
 D2D1_COLOR_F Rgb(uint32_t rgb, float alpha = 1.0f) {
     return D2D1::ColorF(rgb, alpha);
@@ -110,7 +117,9 @@ void SettingsWindow::Show() {
     if (!hwnd_) return;
 
     dpi_ = GetDpiForWindow(hwnd_);
-    autoStart_ = GetAutoStart();
+    draft_ = host_.GetSettings();
+    autoStart_ = draftAutoStart_ = GetAutoStart();
+    modal_ = false;
     hover_ = focus_ = drag_ = -1;
     focusVisible_ = false;
     ApplyTheme();
@@ -133,8 +142,14 @@ void SettingsWindow::Refresh() {
     Layout();
     if (oldHeight != clientHeight_) ResizeToLayout();
     if (oldCount != widgets_.size()) hover_ = focus_ = drag_ = -1;
-    autoStart_ = GetAutoStart();
+    const bool autoStart = GetAutoStart();
+    if (draftAutoStart_ == autoStart_) draftAutoStart_ = autoStart;  // not touched by the user
+    autoStart_ = autoStart;
     UpdateState();
+}
+
+void SettingsWindow::UpdateStatusChanged() {
+    if (hwnd_) UpdateState(false);
 }
 
 void SettingsWindow::ReleaseGraphics() {
@@ -163,24 +178,46 @@ void SettingsWindow::Layout() {
     if (selected_ >= monitors_.size()) selected_ = 0;
 
     // The window keeps one size: tall enough for the tallest page.
-    float height = 0.0f;
+    float bottom = 0.0f;
     for (int page = 0; page < kPageCount; ++page) {
-        if (page != page_) height = std::max(height, LayoutPage(page));
+        if (page != page_) bottom = std::max(bottom, LayoutPage(page));
     }
-    clientHeight_ = std::max(height, LayoutPage(page_));
+    bottom = std::max(bottom, LayoutPage(page_));
+
+    // Under every page: restore on the left, apply on the right.
+    const float right = kWidth - kMargin;
+    const float y = bottom + 6.0f;
+    {
+        Widget w{Kind::Button, kIdRestore};
+        w.rect = D2D1::RectF(kMargin, y, kMargin + 176.0f, y + 34.0f);
+        w.label = L"Restore defaults\x2026";
+        widgets_.push_back(std::move(w));
+    }
+    {
+        Widget w{Kind::Button, kIdApply};
+        w.rect = D2D1::RectF(right - 132.0f, y, right, y + 34.0f);
+        w.label = L"Apply";
+        w.primary = true;
+        widgets_.push_back(std::move(w));
+    }
+    pendingRect_ = D2D1::RectF(kMargin + 196.0f, y, right - 148.0f, y + 34.0f);
+    clientHeight_ = y + 34.0f + kMargin - 6.0f;
 }
 
 Profile& SettingsWindow::P() const {
-    Settings& s = host_.GetSettings();
-    if (s.perMonitor && selected_ < monitors_.size()) return s.Edit(monitors_[selected_].name);
-    return s.common;
+    if (draft_.perMonitor && selected_ < monitors_.size()) {
+        return draft_.Edit(monitors_[selected_].name);
+    }
+    return draft_.common;
 }
 
 float SettingsWindow::LayoutPage(int page) {
     widgets_.clear();
     headers_.clear();
     hints_.clear();
-    const Settings& s = host_.GetSettings();
+    lines_.clear();
+    statusRect_ = {};
+    const Settings& s = draft_;
 
     const float right = kWidth - kMargin;
     const float columnWidth = (kWidth - 2.0f * kMargin - kColumnGap) / 2.0f;
@@ -197,7 +234,7 @@ float SettingsWindow::LayoutPage(int page) {
     {
         Widget w{Kind::Segments, kIdPage};
         w.rect = D2D1::RectF(kMargin, y, kMargin + columnWidth, y + 34.0f);
-        w.options = {L"Protect", L"Look and timing"};
+        w.options = {L"Protect", L"Look and timing", L"Updates"};
         widgets_.push_back(std::move(w));
     }
     if (s.perMonitor && monitors_.size() > 1) {
@@ -310,8 +347,41 @@ float SettingsWindow::LayoutPage(int page) {
         header(L"General");
         check(kIdFlash, L"Lift the dim when an app flashes for attention");
         check(kIdCapture, L"Hide the dim from screenshots and recordings");
+        check(kIdHidePointer, L"Hide the mouse pointer when idle");
         check(kIdAutoStart, L"Start with Windows");
         bottom = std::max(bottom, cy);
+    } else if (page == kPageUpdates) {
+        header(L"Updates");
+        lines_.push_back({L"Installed version: " + CurrentVersionText(),
+                          D2D1::RectF(kMargin, cy, right, cy + 22.0f)});
+        cy += 22.0f + 14.0f;
+        {
+            Widget w{Kind::Button, kIdCheckUpdate};
+            w.rect = D2D1::RectF(kMargin, cy, kMargin + 184.0f, cy + 34.0f);
+            w.label = L"Check for updates";
+            widgets_.push_back(std::move(w));
+        }
+        {
+            Widget w{Kind::Button, kIdUpdateNow};
+            w.rect = D2D1::RectF(kMargin + 200.0f, cy, kMargin + 352.0f, cy + 34.0f);
+            w.label = L"Update now";
+            w.primary = true;
+            widgets_.push_back(std::move(w));
+        }
+        statusRect_ = D2D1::RectF(kMargin + 372.0f, cy, right, cy + 34.0f);
+        cy += 34.0f + 26.0f;
+
+        check(kIdAutoUpdate, L"Install updates automatically");
+        hints_.push_back({L"Off unless you turn it on. When on, OLED Guard asks GitHub once a day "
+                          L"whether a newer release exists,",
+                          D2D1::RectF(kMargin + 30.0f, cy - 4.0f, right, cy + 14.0f)});
+        hints_.push_back({L"installs it and restarts itself. Nothing is sent but the request.",
+                          D2D1::RectF(kMargin + 30.0f, cy + 14.0f, right, cy + 32.0f)});
+        cy += 32.0f + 18.0f;
+        hints_.push_back({L"Releases: github.com/kosherplay-betatester/OLED_GAURD",
+                          D2D1::RectF(kMargin, cy, right, cy + 18.0f)});
+        cy += 18.0f + 14.0f;
+        bottom = cy;
     } else {
         // Left column: what the dim looks like.
         header(L"Effect");
@@ -334,7 +404,7 @@ float SettingsWindow::LayoutPage(int page) {
         slider(kIdIdleLevel, L"Dim level when idle", 0, 100, 1);
         bottom = std::max(bottom, cy);
     }
-    return bottom + kMargin - 8.0f;
+    return bottom;
 }
 
 void SettingsWindow::ResizeToLayout() {
@@ -364,7 +434,7 @@ void SettingsWindow::ResizeToLayout() {
 // Values
 
 int SettingsWindow::Get(int id) const {
-    const Settings& s = host_.GetSettings();
+    const Settings& s = draft_;
     const Profile& p = P();
     if (id >= kIdGuard && id < kIdGuard + kGuardCount) return p.guard[id - kIdGuard];
     switch (id) {
@@ -386,15 +456,21 @@ int SettingsWindow::Get(int id) const {
     case kIdCoverOpacity: return p.coverOpacity;
     case kIdFlash: return s.liftOnFlash;
     case kIdCapture: return s.excludeFromCapture;
-    case kIdAutoStart: return autoStart_;
+    case kIdHidePointer: return s.hidePointer;
+    case kIdAutoUpdate: return s.autoUpdate;
+    case kIdAutoStart: return draftAutoStart_;
     case kIdPerMonitor: return s.perMonitor;
+    case kIdApply:
+    case kIdRestore:
+    case kIdCheckUpdate:
+    case kIdUpdateNow: return 0;
     }
     const size_t monitor = static_cast<size_t>(id - kIdMonitor);
     return monitor < monitors_.size() ? s.MonitorEnabled(monitors_[monitor].name) : 0;
 }
 
 void SettingsWindow::Set(int id, int value) {
-    Settings& s = host_.GetSettings();
+    Settings& s = draft_;
     Profile& p = P();
     if (id >= kIdGuard && id < kIdGuard + kGuardCount) {
         p.guard[id - kIdGuard] = value != 0;
@@ -425,10 +501,9 @@ void SettingsWindow::Set(int id, int value) {
     case kIdCoverOpacity: p.coverOpacity = value; return;
     case kIdFlash: s.liftOnFlash = value != 0; return;
     case kIdCapture: s.excludeFromCapture = value != 0; return;
-    case kIdAutoStart:
-        SetAutoStart(value != 0);
-        autoStart_ = GetAutoStart();
-        return;
+    case kIdHidePointer: s.hidePointer = value != 0; return;
+    case kIdAutoUpdate: s.autoUpdate = value != 0; return;
+    case kIdAutoStart: draftAutoStart_ = value != 0; return;
     case kIdPerMonitor:
         s.perMonitor = value != 0;
         relayout_ = true;  // the monitor selector comes and goes
@@ -452,8 +527,9 @@ std::wstring SettingsWindow::Format(int id, int value) const {
     return Printf(L"%d%%", value);
 }
 
+// A widget changed the draft (or the view). Only the preview follows; the
+// real overlays wait for Apply.
 void SettingsWindow::Changed() {
-    if (!viewChange_) host_.OnSettingsChanged();
     viewChange_ = false;
     if (relayout_) {
         relayout_ = false;
@@ -476,9 +552,94 @@ void SettingsWindow::PickColor() {
     }
 }
 
-void SettingsWindow::UpdateState() {
+bool SettingsWindow::Dirty() const {
+    return draftAutoStart_ != autoStart_ || !SameSettings(draft_, host_.GetSettings());
+}
+
+void SettingsWindow::ApplyDraft() {
+    draft_.Sanitize();
+    host_.ApplySettings(draft_);
+    if (draftAutoStart_ != autoStart_) {
+        SetAutoStart(draftAutoStart_);
+        autoStart_ = draftAutoStart_ = GetAutoStart();
+    }
+    UpdateState();
+}
+
+// A question with named buttons. 1 = `yes`, 2 = `no` (when offered), 0 = cancel.
+int SettingsWindow::Ask(const wchar_t* heading, const wchar_t* text, const wchar_t* yes,
+                        const wchar_t* no, bool defaultYes) {
+    if (modal_ || !hwnd_) return 0;
+    TASKDIALOG_BUTTON buttons[2] = {{100, yes}, {101, no}};
+    TASKDIALOGCONFIG config{sizeof(config)};
+    config.hwndParent = hwnd_;
+    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    config.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    config.pszWindowTitle = L"OLED Guard";
+    config.pszMainInstruction = heading;
+    config.pszContent = text;
+    config.pButtons = buttons;
+    config.cButtons = no ? 2 : 1;
+    config.nDefaultButton = defaultYes ? 100 : IDCANCEL;
+
+    int pressed = IDCANCEL;
+    modal_ = true;
+    const HRESULT hr = TaskDialogIndirect(&config, &pressed, nullptr, nullptr);
+    modal_ = false;
+    if (FAILED(hr) || !hwnd_) return 0;  // the window may have been closed meanwhile
+    return pressed == 100 ? 1 : pressed == 101 ? 2 : 0;
+}
+
+SettingsWindow::Answer SettingsWindow::AskApply() {
+    switch (Ask(L"Apply your changes?", L"You changed settings but have not applied them yet.",
+                L"Apply", L"Don't apply", true)) {
+    case 1: return Answer::Apply;
+    case 2: return Answer::Discard;
+    }
+    return Answer::Cancel;
+}
+
+void SettingsWindow::RestoreDefaults() {
+    if (Ask(L"Restore the default settings?",
+            L"Every setting on all three pages goes back to its default, for all monitors, and "
+            L"takes effect at once.\n\n\"Start with Windows\" is not changed.",
+            L"Restore defaults", nullptr, false) != 1) {
+        return;
+    }
+    draft_ = DefaultSettings();
+    draftAutoStart_ = autoStart_;
+    selected_ = 0;
+    ApplyDraft();
+    Refresh();  // the monitor selector may be gone
+}
+
+void SettingsWindow::Press(int id) {
+    switch (id) {
+    case kIdApply:
+        ApplyDraft();
+        break;
+    case kIdRestore:
+        RestoreDefaults();
+        break;
+    case kIdCheckUpdate:
+        host_.StartUpdate(false);
+        break;
+    case kIdUpdateNow:
+        // Installing restarts OLED Guard and this window with it.
+        if (Dirty()) {
+            const Answer answer = AskApply();
+            if (answer == Answer::Cancel || !hwnd_) return;
+            if (answer == Answer::Apply) ApplyDraft();
+        }
+        host_.StartUpdate(true);
+        break;
+    }
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void SettingsWindow::UpdateState(bool preview) {
     if (!hwnd_) return;
-    const Settings& s = host_.GetSettings();
+    const Settings& s = draft_;
     const Profile& p = P();
     const Effect shown = host_.AnimationsOn() ? p.effect : Effect::Static;
 
@@ -508,7 +669,34 @@ void SettingsWindow::UpdateState() {
         case kIdCoverOpacity:
             w.enabled = p.hideDesktop;
             break;
+        case kIdApply:
+            w.enabled = Dirty();
+            break;
+        case kIdCheckUpdate:
+            w.enabled = !host_.UpdateBusy();
+            break;
+        case kIdUpdateNow:
+            w.enabled = !host_.UpdateBusy() &&
+                        host_.GetUpdateStatus().state == UpdateState::Available;
+            break;
         }
+    }
+
+    const UpdateStatus update = host_.GetUpdateStatus();
+    switch (update.state) {
+    case UpdateState::Unknown: status_.clear(); break;
+    case UpdateState::Checking: status_ = L"Checking\x2026"; break;
+    case UpdateState::UpToDate: status_ = L"You have the latest version."; break;
+    case UpdateState::Available:
+        status_ = L"Version " + update.version + L" is available.";
+        break;
+    case UpdateState::Downloading:
+        status_ = Printf(L"Downloading version %s\x2026 %d%%", update.version.c_str(), update.percent);
+        break;
+    case UpdateState::Installed:
+        status_ = L"Version " + update.version + L" is installed. Restarting\x2026";
+        break;
+    case UpdateState::Failed: status_ = update.message; break;
     }
 
     const LightEstimate estimate = EstimateLight(p, shown);
@@ -522,7 +710,7 @@ void SettingsWindow::UpdateState() {
                     L"level (gamma 2.2); hover and idle time are not counted.",
                     static_cast<int>(std::lround(estimate.averageDim * 100.0f)));
 
-    BuildPreview();
+    if (preview) BuildPreview();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -669,6 +857,14 @@ void SettingsWindow::Paint() {
         Text(note_, noteRect_, small_.Get(), colors_.subtle);
         for (const Header& h : headers_) Text(h.text, h.rect, strong_.Get(), colors_.subtle);
         for (const Header& h : hints_) Text(h.text, h.rect, small_.Get(), colors_.subtle);
+        for (const Header& h : lines_) Text(h.text, h.rect, body_.Get(), colors_.text);
+        if (statusRect_.right > statusRect_.left) {
+            Text(status_, statusRect_, body_.Get(), colors_.subtle);
+        }
+        if (Dirty()) {
+            Text(L"Changes are not applied yet.", pendingRect_, body_.Get(), colors_.subtle,
+                 DWRITE_TEXT_ALIGNMENT_TRAILING);
+        }
         for (size_t i = 0; i < widgets_.size(); ++i) {
             const int index = static_cast<int>(i);
             DrawWidget(widgets_[i], index == hover_ || index == drag_,
@@ -810,6 +1006,19 @@ void SettingsWindow::DrawWidget(const Widget& w, bool hovered, bool focused) {
         Stroke(swatch, 4.0f, Faded(colors_.subtle, a), 1.2f);
         break;
     }
+
+    case Kind::Button: {
+        const bool accent = w.primary && w.enabled;
+        if (accent) {
+            Fill(r, 6.0f, Faded(colors_.accent, hovered ? 0.86f : 1.0f));
+        } else {
+            Fill(r, 6.0f, Faded(hovered ? colors_.border : colors_.control, a));
+            Stroke(r, 6.0f, Faded(colors_.border, a));
+        }
+        Text(w.label, r, accent ? strong_.Get() : body_.Get(),
+             accent ? colors_.onAccent : Faded(colors_.text, a), DWRITE_TEXT_ALIGNMENT_CENTER);
+        break;
+    }
     }
 
     if (focused) {
@@ -861,6 +1070,9 @@ void SettingsWindow::Click(int index, float x) {
     case Kind::Color:
         PickColor();
         break;
+    case Kind::Button:
+        Press(w.id);  // may rebuild the widget list: `w` is dead after this
+        break;
     }
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -907,7 +1119,8 @@ void SettingsWindow::Adjust(int index, int delta) {
         next = !value;
         break;
     case Kind::Color:
-        return;  // Space / Enter opens the picker
+    case Kind::Button:
+        return;  // Space / Enter opens the picker or presses the button
     }
     focusVisible_ = true;
     if (next != value) {
@@ -999,11 +1212,22 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (focus_ >= 0 && focus_ < static_cast<int>(widgets_.size()) && widgets_[focus_].enabled) {
                 if (widgets_[focus_].kind == Kind::Check) Adjust(focus_, 1);
                 else if (widgets_[focus_].kind == Kind::Color) PickColor();
+                else if (widgets_[focus_].kind == Kind::Button) Press(widgets_[focus_].id);
             }
             return 0;
-        case VK_ESCAPE: Close(); return 0;
+        case VK_ESCAPE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); return 0;
         }
         break;
+
+    case WM_CLOSE:
+        if (modal_) return 0;
+        if (Dirty()) {
+            const Answer answer = AskApply();
+            if (!hwnd_ || answer == Answer::Cancel) return 0;
+            if (answer == Answer::Apply) ApplyDraft();
+        }
+        DestroyWindow(hwnd_);
+        return 0;
 
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wp);

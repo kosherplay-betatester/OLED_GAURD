@@ -4,6 +4,7 @@
 #include "Effects.h"
 #include "Graphics.h"
 #include "Settings.h"
+#include "Update.h"
 
 #include <d2d1.h>
 #include <dwrite.h>
@@ -13,12 +14,18 @@ namespace tg {
 // What the settings window needs from the App.
 class SettingsHost {
 public:
-    virtual Settings& GetSettings() = 0;
-    // The user changed something: apply it live and save it soon.
-    virtual void OnSettingsChanged() = 0;
+    // The settings in effect.
+    virtual const Settings& GetSettings() const = 0;
+    // The user pressed Apply: put this into effect and save it.
+    virtual void ApplySettings(const Settings& draft) = 0;
     virtual Graphics& GetGraphics() = 0;
     // Windows "Animation effects" (off: every dim stays still).
     virtual bool AnimationsOn() const = 0;
+
+    // Updates. StartUpdate(false) only looks; StartUpdate(true) also installs.
+    virtual UpdateStatus GetUpdateStatus() const = 0;
+    virtual bool UpdateBusy() const = 0;
+    virtual void StartUpdate(bool install) = 0;
 
 protected:
     ~SettingsHost() = default;
@@ -26,8 +33,11 @@ protected:
 
 // The settings window. One plain Win32 window drawn with Direct2D, so it looks
 // the same in dark and light mode; the preview strip is the real effect,
-// running on DirectComposition on top of a mock taskbar. Two pages: what to
-// protect, and how the dim looks and behaves.
+// running on DirectComposition on top of a mock taskbar. Three pages: what to
+// protect, how the dim looks and behaves, and updates.
+//
+// The window edits a draft. Nothing changes on screen (except the preview
+// strip) until the user presses Apply; closing with unapplied changes asks.
 class SettingsWindow {
 public:
     SettingsWindow(HINSTANCE inst, SettingsHost& host);
@@ -38,13 +48,21 @@ public:
     bool IsOpen() const { return hwnd_ != nullptr; }
     HWND Hwnd() const { return hwnd_; }
 
+    // The draft being edited, or null while the window is closed. Changes made
+    // elsewhere (tray menu) are written to it as well, so that Apply does not
+    // undo them.
+    Settings* Draft() { return hwnd_ ? &draft_ : nullptr; }
+
     // Settings were changed elsewhere (tray menu), or the theme/monitors did.
     void Refresh();
+    // The update status changed.
+    void UpdateStatusChanged();
     // Drops everything tied to the graphics devices (before a device reset).
     void ReleaseGraphics();
 
 private:
-    enum class Kind { Segments, Slider, Check, Color };
+    enum class Kind { Segments, Slider, Check, Color, Button };
+    enum class Answer { Apply, Discard, Cancel };
     struct Widget {
         Kind kind;
         int id;
@@ -53,6 +71,7 @@ private:
         std::vector<std::wstring> options;  // Segments
         int min = 0, max = 0, step = 1;     // Slider
         bool enabled = true;
+        bool primary = false;  // Button: the accent-coloured one
     };
     struct Header {
         std::wstring text;
@@ -69,7 +88,16 @@ private:
     float LayoutPage(int page);  // fills the widget lists, returns the client height
     Profile& P() const;          // the profile being edited
     void PickColor();
-    void UpdateState();  // labels, enabled flags, readout, preview
+    void UpdateState(bool preview = true);  // labels, enabled flags, readout, preview
+
+    // draft
+    bool Dirty() const;       // the draft differs from what is in effect
+    void ApplyDraft();
+    void RestoreDefaults();   // asks first
+    Answer AskApply();        // "apply your changes?"
+    void Press(int id);       // a button
+    int Ask(const wchar_t* heading, const wchar_t* text, const wchar_t* yes, const wchar_t* no,
+            bool defaultYes);  // 1 = yes, 2 = no (when offered), 0 = cancel
     void ApplyTheme();
     void ResizeToLayout();
     void BuildPreview();
@@ -106,6 +134,10 @@ private:
     std::vector<Widget> widgets_;
     std::vector<Header> headers_;
     std::vector<Header> hints_;  // small explanatory text
+    std::vector<Header> lines_;  // body text
+    D2D1_RECT_F statusRect_{};   // update status (Updates page)
+    D2D1_RECT_F pendingRect_{};  // "not applied yet", next to Apply
+    std::wstring status_;
     std::vector<MonitorEntry> monitors_;
     D2D1_RECT_F previewRect_{};
     D2D1_RECT_F readoutRect_{};
@@ -113,7 +145,10 @@ private:
     float clientHeight_ = 0.0f;
     std::wstring readout_;
     std::wstring note_;
-    bool autoStart_ = false;
+    mutable Settings draft_;       // what the widgets show and change
+    bool autoStart_ = false;       // "Start with Windows" as it is in the registry
+    bool draftAutoStart_ = false;  // ... and as the checkbox shows it
+    bool modal_ = false;           // a question is open
     int page_ = 0;
     size_t selected_ = 0;      // monitor being edited (separate settings)
     bool relayout_ = false;    // the last change alters the layout

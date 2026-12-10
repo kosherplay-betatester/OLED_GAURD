@@ -30,7 +30,7 @@ cl /nologo /std:c++20 /O2 /GL /Gy /Gw /MT /W4 /EHsc /permissive- /utf-8 ^
    src\*.cpp build\obj\OLEDGuard.res ^
    /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS ^
    /MANIFEST:EMBED /MANIFESTINPUT:res\OLEDGuard.manifest ^
-   user32.lib shell32.lib advapi32.lib dwmapi.lib wtsapi32.lib powrprof.lib comdlg32.lib d3d11.lib d2d1.lib dwrite.lib dcomp.lib
+   user32.lib shell32.lib advapi32.lib dwmapi.lib wtsapi32.lib powrprof.lib comdlg32.lib comctl32.lib winhttp.lib bcrypt.lib version.lib d3d11.lib d2d1.lib dwrite.lib dcomp.lib
 if errorlevel 1 exit /b 1
 
 echo.

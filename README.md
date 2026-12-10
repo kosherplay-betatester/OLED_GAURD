@@ -4,18 +4,34 @@ A small Windows utility that reduces OLED burn-in from the parts of the screen t
 
 It never auto-hides the taskbar. It draws a click-through black layer over it, so the taskbar stays visible and usable, only darker. Every effect only darkens, and every moving effect is uniform over time, so each pixel gets the same average dimming.
 
-- One portable file: `bin\OLEDGuard.exe` (about 470 KB, no installer, no runtime to install).
+- One file, about 550 KB, no runtime to install. Use the installer or just run the exe.
 - Windows 10 version 1809 or later, or Windows 11. 64-bit.
 - Settings are kept in `OLEDGuard.ini` next to the exe.
 
+## Install
+
+Get both files from the [latest release](https://github.com/kosherplay-betatester/OLED_GAURD/releases/latest).
+
+- **`OLEDGuardSetup.exe`** installs for your user account only, without administrator rights, into `%LocalAppData%\Programs\OLED Guard`. It adds a Start-menu entry and an entry under *Installed apps* for uninstalling. Three optional tick boxes: start with Windows (ticked), install updates automatically (not ticked), desktop shortcut (not ticked).
+- **`OLEDGuard.exe`** is the same program as a portable file. Put it in any folder you can write to and run it.
+
+The files are not code-signed, so Windows SmartScreen may ask for confirmation the first time.
+
 ## Quick start
 
-1. Run `bin\OLEDGuard.exe`. The taskbar dims at once and a dark band starts to travel along it.
+1. Start OLED Guard. The taskbar dims at once and a dark band starts to travel along it.
 2. Find the tray icon. Windows puts new icons in the `^` overflow next to the clock; drag it onto the taskbar to keep it visible.
 3. Left-click the icon to turn protection off and on. Right-click it for the menu. Choose **Settings…** for everything else.
 4. Move the mouse to the taskbar: the dim fades away in 150 ms and returns 1.5 s after you leave.
 
 Running the exe a second time opens the settings window of the copy that is already running.
+
+### The settings window
+
+- Changes in the window are a draft. The preview strip at the top follows at once; the real screen changes only when you press **Apply**.
+- Closing the window with unapplied changes asks: **Apply**, **Don't apply**, or **Cancel**.
+- **Restore defaults…** asks for confirmation, then resets every setting on all pages for all monitors and applies it at once. "Start with Windows" is not changed.
+- Changes made from the tray menu apply immediately.
 
 ## What it protects
 
@@ -30,6 +46,10 @@ Five guards, each an independent on/off option (Settings → **Protect**, or tra
 | Whole screen – when idle | When you are away, dims the entire monitor, app windows included. | on |
 
 "Idle" and "away" mean no mouse or keyboard input for the time set in **Count as idle after** (default 3 minutes). The idle dim takes 5 seconds to fade in. The first mouse move or key press brings everything back.
+
+### The mouse pointer
+
+The pointer is the one thing a dim layer cannot cover, so OLED Guard hides it while you are idle (**Hide the mouse pointer when idle**, on by default). It works without any idle guard switched on. The pointer returns the moment the mouse moves. If you click without moving the mouse first, that click only wakes the screen and is not passed on to the app under the pointer.
 
 ### Video and the whole-screen guard
 
@@ -57,7 +77,7 @@ The taskbar and desktop guards are not held back by video: they do not cover app
 
 ## Effects
 
-Settings → **Look and timing**. The preview strip at the top of the window shows the result live.
+Settings → **Look and timing**. The preview strip at the top of the window shows the result live, before you apply it.
 
 | Effect | What you see | Own settings (defaults) |
 |---|---|---|
@@ -81,6 +101,18 @@ Every monitor gets its own layers: one per taskbar, one for its desktop, one for
 - Timing (fades, idle time) and the General options are shared by all monitors.
 - Changes made from the tray menu apply to all monitors.
 
+## Updates
+
+Settings → **Updates**.
+
+- **Check for updates** asks GitHub for the latest release and tells you whether it is newer.
+- **Update now** downloads the new `OLEDGuard.exe`, replaces the running one and restarts OLED Guard. It works for the installed and the portable copy.
+- **Install updates automatically** is off unless you turn it on. When on, OLED Guard checks once a day and installs a newer release by itself. While the settings window is open it only reports the new version and leaves the button to you.
+
+Without the automatic option OLED Guard never contacts the network on its own. A check sends one request to `api.github.com`; nothing about you or your PC is included.
+
+Before the running program is replaced, the download must match the size and SHA-256 checksum that GitHub publishes for the file, and it must be an OLED Guard exe of exactly the announced version. Otherwise it is deleted and the current version keeps running.
+
 ## Tray menu
 
 - **Protection on** – same as a left-click on the icon.
@@ -93,7 +125,7 @@ Every monitor gets its own layers: one per taskbar, one for its desktop, one for
 
 ## Settings file
 
-`OLEDGuard.ini` is written whenever you change something in the settings window or tray menu. It is read once at start. To edit it by hand: exit OLED Guard, edit, start it again. Delete the file to return to the defaults.
+`OLEDGuard.ini` is written when you press Apply in the settings window or change something from the tray menu. It is read once at start. To edit it by hand: exit OLED Guard, edit, start it again. Delete the file to return to the defaults.
 
 ```ini
 [General]
@@ -101,6 +133,7 @@ Enabled=1
 LiftOnFlash=1                ; lift for 3 s when an app flashes its taskbar button
 ExcludeFromCapture=1         ; keep the dim out of screenshots and recordings
 SeparateMonitorSettings=0
+HidePointerWhenIdle=1        ; hide the mouse pointer while idle
 
 [Guard]                      ; shared by all monitors
 TaskbarAlways=1
@@ -134,6 +167,10 @@ RedimDelayMs=1500            ; 0..10000
 [Idle]
 AfterSeconds=180             ; 0..1800, 0 = never idle
 
+[Update]
+AutoUpdate=0                 ; 1 = check once a day and install newer releases
+LastCheck=0                  ; time of the last automatic check (written by the app)
+
 [Monitors]
 DISPLAY2=0                   ; this monitor is left alone
 ```
@@ -147,6 +184,7 @@ In a right-to-left Windows language the default direction is `LeftToRight`, beca
 | `--exit` | Asks the running copy to quit and waits until it has. |
 | `--log` | Writes `OLEDGuard.log` next to the exe (state changes only). |
 | `--capturable` | Lets screenshots see the dim. For debugging. |
+| `--updated` | Used by OLED Guard itself when it restarts after an update. |
 
 ## Build
 
@@ -171,6 +209,28 @@ Exit OLED Guard first; the output is also `bin\OLEDGuard.exe`.
 
 Both build C++20, x64, static runtime (`/MT`), `/O2 /GL /LTCG`. The exe has no dependencies beyond Windows itself.
 
+**The installer** needs [Inno Setup 6](https://jrsoftware.org/isdl.php):
+
+```bat
+build_installer.bat
+```
+
+It packs `bin\OLEDGuard.exe` into `dist\OLEDGuardSetup.exe` using [installer/OLEDGuard.iss](installer/OLEDGuard.iss).
+
+### Publishing a release
+
+The updater compares the release tag with the version built into the exe, so the two must agree.
+
+1. Set the new version in [res/version.h](res/version.h) (three numbers and two texts).
+2. Run `build.bat`, then `build_installer.bat`.
+3. Commit, then publish with the tag `v` + version and both files, keeping their names:
+
+```bat
+gh release create v1.2.0 bin\OLEDGuard.exe dist\OLEDGuardSetup.exe --title "OLED Guard 1.2.0" --notes "What changed"
+```
+
+Running copies find the release through `OLEDGuard.exe`; the name of that file must not change.
+
 ## How it stays cheap
 
 - The layers are DirectComposition visuals. Their bitmaps are painted once, on the CPU, into small surfaces: a plain dim is one 16×16 surface stretched over the area, and a moving effect uses at most 400 000 texels, also for a 4K monitor.
@@ -181,7 +241,7 @@ Both build C++20, x64, static runtime (`/MT`), `/O2 /GL /LTCG`. The exe has no d
 
 ## Measured cost
 
-Measured on Windows 11 Pro, a 32-thread CPU, one 3840×2160 monitor at 240 Hz, while the PC was in normal use.
+Measured with version 1.0 on Windows 11 Pro, a 32-thread CPU, one 3840×2160 monitor at 240 Hz, while the PC was in normal use. Version 1.1 adds no continuous work (the update timer fires every 6 hours and does nothing unless automatic updates are on); it was not measured again.
 
 **OLED Guard's own process** (60 s per row, 40 s for Breathing and Drift):
 
@@ -213,7 +273,9 @@ These compositor numbers are rough: the PC was in use and other windows were cha
 ## Known limits
 
 - **Explorer and full-monitor layers.** Windows treats any window that covers a whole monitor as a fullscreen app and lowers the taskbar. OLED Guard avoids this with the window property `NonRudeHWND`, which Explorer honours but Microsoft does not document. If a Windows build ignores it, OLED Guard notices the resulting flicker and leaves one pixel row of the monitor uncovered instead, and if that fails too it switches that layer off until the settings change.
-- **Waking from the whole-screen guard.** The click or key that wakes the screen also reaches the app under the cursor. Wake it with a mouse move.
+- **Waking with a key.** The key press that wakes the screen also reaches the app that has the keyboard focus. Wake it with the mouse instead. (A click is swallowed while the pointer is hidden; with *Hide the mouse pointer when idle* switched off, a click reaches the app too.)
+- **Not code-signed.** SmartScreen and some antivirus programs warn about unsigned downloads, and an update is trusted because it comes from this GitHub repository over HTTPS and matches GitHub's checksum, not because of a signature.
+- **Updates need a writable folder.** A portable copy in a folder you cannot write to (for example under `Program Files`) cannot replace itself; it says so and you install the new version by hand.
 - **Monitor names.** Per-monitor settings are stored by Windows display name (`DISPLAY1`, `DISPLAY2`, …). Windows can renumber displays when cables or GPUs change; the settings then follow the number, not the physical monitor.
 - **Screenshots.** With *Hide the dim from screenshots and recordings* on (the default), captures show the screen undimmed. Screen sharing does too.
 - **The light-reduction readout** is an estimate for a gamma 2.2 display, for the taskbar only.
@@ -222,6 +284,8 @@ These compositor numbers are rough: the PC was in use and other windows were cha
 
 Tested on one PC: Windows 11 Pro (build 26200), one 3840×2160 monitor at 150% scaling, taskbar at the bottom.
 
-Checked there, by measuring screen pixels or reading window state: all four effects and three directions, hover lift, Start-menu lift, flash lift, fullscreen hide and return, lock and unlock (simulated session messages), tray toggle and menu, settings window (both pages, colour picker, separate-monitor switch and its ini section), Start with Windows, all five guards including the idle guards (idle simulated in a test build, and once for real), the video hold-back (simulated display request), hide desktop with colour and opacity, layer order above and below other windows, and the fallback for the Explorer limit above.
+Checked there, by measuring screen pixels or reading window state: all four effects and three directions, hover lift, Start-menu lift, flash lift, fullscreen hide and return, lock and unlock (simulated session messages), tray toggle and menu, settings window (all pages, colour picker, separate-monitor switch and its ini section), Start with Windows, all five guards including the idle guards (idle simulated in a test build, and once for real), the video hold-back (simulated display request), hide desktop with colour and opacity, layer order above and below other windows, and the fallback for the Explorer limit above.
 
-Not checked: more than one monitor (including the per-monitor selector), an auto-hide taskbar, a vertical or top taskbar, light mode, Windows 10, a real Explorer crash and restart, real sleep and Remote Desktop sessions, graphics device loss, and runs of several days.
+Added in 1.1 and checked the same way: Apply (nothing changes before it, everything after), the three answers of the close question, Restore defaults with cancel and confirm, the pointer hiding and returning (idle simulated), the updater against a local test server (same version, bad checksum, wrong version, and a successful update with restart), and a silent install and uninstall of the installer.
+
+Not checked: more than one monitor (including the per-monitor selector), an auto-hide taskbar, a vertical or top taskbar, light mode, Windows 10, a real Explorer crash and restart, real sleep and Remote Desktop sessions, graphics device loss, runs of several days, the installer's wizard pages (only the silent mode was run), and an update through a proxy.

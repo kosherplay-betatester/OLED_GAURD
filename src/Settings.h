@@ -63,6 +63,8 @@ struct Profile {
 
     void Sanitize();  // clamps everything into its valid range
 
+    bool operator==(const Profile&) const = default;
+
 private:
     int AnimatedIndex() const {
         return effect == Effect::Static ? 0 : static_cast<int>(effect);
@@ -85,6 +87,11 @@ struct Settings {
 
     bool liftOnFlash = true;
     bool excludeFromCapture = true;
+    bool hidePointer = true;  // hide the mouse pointer while idle
+
+    // Updates are opt-in: nothing is fetched unless the user asks, or turns this on.
+    bool autoUpdate = false;
+    long long lastUpdateCheck = 0;  // state, not a setting: Unix seconds of the last automatic check
 
     std::vector<std::wstring> disabledMonitors;  // e.g. "DISPLAY2"
 
@@ -106,6 +113,13 @@ struct Settings {
 
 const wchar_t* EffectName(Effect effect);
 const wchar_t* GuardName(Guard guard);  // "Taskbar - always", ...
+
+// What a fresh copy starts with (the sweep direction follows the Windows
+// reading direction).
+Settings DefaultSettings();
+// Do both describe the same behaviour? Ignores `enabled` and
+// `lastUpdateCheck`, which are state, and monitor profiles that are not in use.
+bool SameSettings(const Settings& a, const Settings& b);
 
 void LoadSettings(Settings& settings);
 void SaveSettings(const Settings& settings);

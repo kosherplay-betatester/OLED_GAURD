@@ -177,23 +177,60 @@ void SaveProfile(const wchar_t* ini, const wchar_t* section, const Profile& p) {
 
 }  // namespace
 
+Settings DefaultSettings() {
+    Settings s;
+    // The taskbar is mirrored in right-to-left Windows, so is the default sweep.
+    s.common.direction = ShellIsRightToLeft() ? Direction::LeftToRight : Direction::RightToLeft;
+    return s;
+}
+
+bool SameSettings(const Settings& a, const Settings& b) {
+    if (a.fadeOutMs != b.fadeOutMs || a.fadeInMs != b.fadeInMs ||
+        a.redimDelayMs != b.redimDelayMs || a.idleSeconds != b.idleSeconds ||
+        a.liftOnFlash != b.liftOnFlash || a.excludeFromCapture != b.excludeFromCapture ||
+        a.hidePointer != b.hidePointer || a.autoUpdate != b.autoUpdate ||
+        a.perMonitor != b.perMonitor || !(a.common == b.common)) {
+        return false;
+    }
+    for (const std::wstring& name : a.disabledMonitors) {
+        if (b.MonitorEnabled(name)) return false;
+    }
+    for (const std::wstring& name : b.disabledMonitors) {
+        if (a.MonitorEnabled(name)) return false;
+    }
+    if (!a.perMonitor) return true;
+    // A monitor without a profile of its own uses the shared one.
+    for (const auto& entry : a.monitors) {
+        if (!(entry.second == b.For(entry.first))) return false;
+    }
+    for (const auto& entry : b.monitors) {
+        if (!(entry.second == a.For(entry.first))) return false;
+    }
+    return true;
+}
+
 void LoadSettings(Settings& s) {
     const std::wstring path = IniPath();
     const wchar_t* ini = path.c_str();
+    s = DefaultSettings();
 
     s.enabled = ReadInt(ini, L"General", L"Enabled", s.enabled) != 0;
     s.liftOnFlash = ReadInt(ini, L"General", L"LiftOnFlash", s.liftOnFlash) != 0;
     s.excludeFromCapture =
         ReadInt(ini, L"General", L"ExcludeFromCapture", s.excludeFromCapture) != 0;
     s.perMonitor = ReadInt(ini, L"General", L"SeparateMonitorSettings", s.perMonitor) != 0;
+    s.hidePointer = ReadInt(ini, L"General", L"HidePointerWhenIdle", s.hidePointer) != 0;
+
+    s.autoUpdate = ReadInt(ini, L"Update", L"AutoUpdate", s.autoUpdate) != 0;
+    wchar_t stamp[32] = L"";
+    GetPrivateProfileStringW(L"Update", L"LastCheck", L"0", stamp, ARRAYSIZE(stamp), ini);
+    s.lastUpdateCheck = _wcstoi64(stamp, nullptr, 10);
 
     s.fadeOutMs = ReadInt(ini, L"Hover", L"FadeOutMs", s.fadeOutMs);
     s.fadeInMs = ReadInt(ini, L"Hover", L"FadeInMs", s.fadeInMs);
     s.redimDelayMs = ReadInt(ini, L"Hover", L"RedimDelayMs", s.redimDelayMs);
     s.idleSeconds = ReadInt(ini, L"Idle", L"AfterSeconds", s.idleSeconds);
 
-    // The taskbar is mirrored in right-to-left Windows, so is the default sweep.
-    s.common.direction = ShellIsRightToLeft() ? Direction::LeftToRight : Direction::RightToLeft;
     LoadProfile(ini, kProfileSection, s.common);
 
     // [Guard.DISPLAY2]: that monitor's own profile; missing keys fall back to [Guard].
@@ -231,16 +268,35 @@ void SaveSettings(const Settings& s) {
     WriteInt(ini, L"General", L"LiftOnFlash", s.liftOnFlash);
     WriteInt(ini, L"General", L"ExcludeFromCapture", s.excludeFromCapture);
     WriteInt(ini, L"General", L"SeparateMonitorSettings", s.perMonitor);
+    WriteInt(ini, L"General", L"HidePointerWhenIdle", s.hidePointer);
+
+    // Monitor sections that are no longer wanted (restore defaults) must go too.
+    std::vector<wchar_t> names(8192);
+    GetPrivateProfileSectionNamesW(names.data(), static_cast<DWORD>(names.size()), ini);
+    std::vector<std::wstring> stale;
+    const std::wstring prefix = std::wstring(kProfileSection) + L".";
+    for (const wchar_t* name = names.data(); *name; name += wcslen(name) + 1) {
+        if (_wcsnicmp(name, prefix.c_str(), prefix.size()) == 0 &&
+            s.monitors.find(name + prefix.size()) == s.monitors.end()) {
+            stale.emplace_back(name);
+        }
+    }
+    for (const std::wstring& name : stale) WritePrivateProfileStringW(name.c_str(), nullptr, nullptr, ini);
 
     SaveProfile(ini, kProfileSection, s.common);
     for (const auto& [name, profile] : s.monitors) {
-        SaveProfile(ini, (std::wstring(kProfileSection) + L"." + name).c_str(), profile);
+        SaveProfile(ini, (prefix + name).c_str(), profile);
     }
 
     WriteInt(ini, L"Hover", L"FadeOutMs", s.fadeOutMs);
     WriteInt(ini, L"Hover", L"FadeInMs", s.fadeInMs);
     WriteInt(ini, L"Hover", L"RedimDelayMs", s.redimDelayMs);
     WriteInt(ini, L"Idle", L"AfterSeconds", s.idleSeconds);
+
+    WriteInt(ini, L"Update", L"AutoUpdate", s.autoUpdate);
+    wchar_t stamp[32];
+    swprintf_s(stamp, L"%lld", s.lastUpdateCheck);
+    WritePrivateProfileStringW(L"Update", L"LastCheck", stamp, ini);
 
     WritePrivateProfileStringW(L"Monitors", nullptr, nullptr, ini);  // rewrite the section
     for (const std::wstring& name : s.disabledMonitors) {
