@@ -1,0 +1,12 @@
+# Build output
+bin/
+build/
+
+# Runtime files written next to the exe
+*.log
+OLEDGuard.ini
+
+# Editor and OS
+.vs/
+.vscode/
+Thumbs.db
